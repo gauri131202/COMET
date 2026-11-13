@@ -11,7 +11,7 @@ from src.db import create_samples_index, get_connection, init_db
 from src.ingestion.adapter_validation import load_mapping
 from src.ingestion.csv_ingestion import ingest_csvs
 from src.ingestion.long_adapter import ingest_long
-from src.longform.data import LongFormConfig
+from src.longform.prepare_series import LongFormConfig
 from src.longform.train import train_longform
 from src.modeling.train_model import train_model
 from src.profiling.dataset_profile import profile_dataset

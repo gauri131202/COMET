@@ -9,13 +9,14 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from src.common.paths import MODELS_DIR
 from src.db import get_connection, get_dataset, init_db, insert_model_metadata
-from src.longform.data import (
+from src.longform.prepare_series import (
     FEATURE_COLUMNS,
     LongFormConfig,
     build_windows,
     fit_normalization,
     load_readings,
-    numeric_series,
+    pad_features,
+    select_series,
 )
 from src.modeling.lstm_autoencoder import LSTMAutoencoder, reconstruction_loss
 from src.modeling.train_model import (
@@ -51,11 +52,13 @@ def train_longform(
     series_stats: dict[str, dict[str, Any]] = {}
     total_windows = 0
     with get_connection(db_path) as conn:
-        for series_id, key in numeric_series(conn, dataset_id, long_config):
-            readings = load_readings(conn, dataset_id, series_id, key, long_config)
+        for series_id, key, kind in select_series(conn, dataset_id, long_config):
+            readings = load_readings(conn, dataset_id, series_id, key, long_config, kind)
             if readings is None:
                 continue
-            mean, std = fit_normalization(readings, long_config.normalize_fraction)
+            mean, std = (0.0, 1.0) if kind == "categorical" else fit_normalization(
+                readings, long_config.normalize_fraction
+            )
             windows = build_windows(readings, mean, std, long_config, window_size, stride)
             if windows is None:
                 continue
@@ -67,13 +70,18 @@ def train_longform(
                 keep = torch.linspace(0, train_part.size(0) - 1, long_config.max_windows_per_series).long()
                 train_part = train_part[keep]
             parts.append(train_part)
-            series_stats[key] = {"series_id": series_id, "mean": mean, "std": std}
+            series_stats[key] = {
+                "series_id": series_id, "kind": kind, "mean": mean, "std": std, "categories": readings.categories,
+            }
     if not parts:
         raise ValueError("No series had enough readings to create training windows.")
-    train_windows = torch.cat(parts)
+    # categorical one-hot columns are padded to the series with the most states
+    state_slots = max((len(s["categories"]) for s in series_stats.values() if s["categories"]), default=0)
+    feature_columns = FEATURE_COLUMNS + [f"state_{i}" for i in range(state_slots)]
+    train_windows = torch.cat([pad_features(part, len(feature_columns)) for part in parts])
 
     model = LSTMAutoencoder(
-        num_features=len(FEATURE_COLUMNS),
+        num_features=len(feature_columns),
         hidden_size=int(training_config["hidden_size"]),
         num_layers=int(training_config["num_layers"]),
     )
@@ -104,8 +112,8 @@ def train_longform(
         {
             "model_state_dict": model.state_dict(),
             "dataset_id": dataset_id,
-            "feature_columns": FEATURE_COLUMNS,
-            "num_features": len(FEATURE_COLUMNS),
+            "feature_columns": feature_columns,
+            "num_features": len(feature_columns),
             "config": training_config,
             "long_config": long_config.__dict__,
             "series_stats": series_stats,  # mean and std per series, to scale new data the same way
@@ -133,8 +141,8 @@ def train_longform(
         },
         metadata={
             "pipeline": "long_form",
-            "feature_columns": FEATURE_COLUMNS,
-            "num_features": len(FEATURE_COLUMNS),
+            "feature_columns": feature_columns,
+            "num_features": len(feature_columns),
             "config": training_config,
             "long_config": long_config.__dict__,
             "series_trained": len(series_stats),

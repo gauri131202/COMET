@@ -11,7 +11,9 @@ import torch
 from src.modeling.lstm_autoencoder import create_sliding_windows
 
 # Long-form input for the autoencoder: windows of consecutive readings of ONE series, read from
-# `samples`. Each step is (z-scored value, scaled log time since the previous reading).
+# `samples`. Each step is (z-scored value, scaled log time since the previous reading). A categorical
+# (STATUS) series has no number: its step is (0, time since previous, one-hot of its state), like the
+# wide `prepare` one-hot encoding. Training pads the one-hot part to the widest series.
 # Window size, stride and the training settings come from the usual training config.
 
 FEATURE_COLUMNS = ["value", "time_since_previous"]
@@ -37,28 +39,30 @@ class SeriesReadings:
     key: str
     ts: list[str]
     seconds: list[float]
-    values: array
+    values: array  # numeric: the readings. categorical: index into `categories`.
+    categories: list[str] | None = None
 
 
-def numeric_series(conn, dataset_id: int, config: LongFormConfig) -> list[tuple[int, str]]:
+def select_series(conn, dataset_id: int, config: LongFormConfig) -> list[tuple[int, str, str]]:
     rows = conn.execute(
-        "SELECT series_id, series_key FROM series_catalog "
-        "WHERE dataset_id = ? AND kind = 'numeric' ORDER BY series_id",
+        "SELECT series_id, series_key, kind FROM series_catalog WHERE dataset_id = ? ORDER BY series_id",
         (dataset_id,),
     ).fetchall()
     if config.series is not None:
         missing = sorted(set(config.series) - {r["series_key"] for r in rows})
         if missing:
-            raise ValueError(f"Numeric series not in the catalog for dataset {dataset_id}: {missing[:10]}")
+            raise ValueError(f"Series not in the catalog for dataset {dataset_id}: {missing[:10]}")
         rows = [r for r in rows if r["series_key"] in config.series]
     if not rows:
-        raise ValueError(f"No numeric series for dataset {dataset_id}.")
-    return [(r["series_id"], r["series_key"]) for r in rows]
+        raise ValueError(f"No series for dataset {dataset_id}.")
+    return [(r["series_id"], r["series_key"], r["kind"]) for r in rows]
 
 
-def load_readings(conn, dataset_id: int, series_id: int, key: str, config: LongFormConfig) -> SeriesReadings | None:
+def load_readings(
+    conn, dataset_id: int, series_id: int, key: str, config: LongFormConfig, kind: str = "numeric"
+) -> SeriesReadings | None:
     """One series in time order: same-time duplicates keep the last reading, absurd outliers dropped."""
-    sql = "SELECT ts, value_eu, value_dn FROM samples WHERE dataset_id = ? AND series_id = ?"
+    sql = "SELECT ts, value_eu, value_dn, status FROM samples WHERE dataset_id = ? AND series_id = ?"
     params: list[Any] = [dataset_id, series_id]
     if config.start:
         sql += " AND ts >= ?"
@@ -67,6 +71,8 @@ def load_readings(conn, dataset_id: int, series_id: int, key: str, config: LongF
         sql += " AND ts <= ?"
         params.append(_iso(config.end))
     rows = conn.execute(sql + " ORDER BY ts, sample_id", params).fetchall()
+    if kind == "categorical":
+        return _status_readings(rows, series_id, key, config)
 
     use_eu = config.value == "eu" or (
         config.value == "eu_else_dn" and rows and all(r["value_eu"] is not None for r in rows)
@@ -88,6 +94,18 @@ def load_readings(conn, dataset_id: int, series_id: int, key: str, config: LongF
     return SeriesReadings(series_id, key, ts, [_seconds(t) for t in ts], array("d", [v for _, v in kept]))
 
 
+def _status_readings(rows, series_id: int, key: str, config: LongFormConfig) -> SeriesReadings | None:
+    last = {r["ts"]: r["status"] for r in rows if r["status"] is not None}  # last reading per time wins
+    if len(last) < config.min_readings:
+        return None
+    categories = sorted(set(last.values()))
+    index = {state: i for i, state in enumerate(categories)}
+    ts = list(last)
+    return SeriesReadings(
+        series_id, key, ts, [_seconds(t) for t in ts], array("d", [index[s] for s in last.values()]), categories
+    )
+
+
 def fit_normalization(readings: SeriesReadings, fraction: float) -> tuple[float, float]:
     head = readings.values[: max(2, math.ceil(fraction * len(readings.values)))]
     mean = sum(head) / len(head)
@@ -106,7 +124,11 @@ def build_windows(
         if dt > config.max_gap_seconds:
             runs.append((run_start, i))
             run_start = i
-        steps.append([(value - mean) / std, math.log1p(min(dt, config.max_gap_seconds)) / scale])
+        dt_feature = math.log1p(min(dt, config.max_gap_seconds)) / scale
+        if readings.categories is None:
+            steps.append([(value - mean) / std, dt_feature])
+        else:
+            steps.append([0.0, dt_feature] + [1.0 if j == int(value) else 0.0 for j in range(len(readings.categories))])
     runs.append((run_start, len(steps)))
 
     data = torch.tensor(steps, dtype=torch.float32)
@@ -115,6 +137,11 @@ def build_windows(
     if windows is not None:
         windows[:, 0, 1] = 0.0  # the first step of a window has no predecessor inside it
     return windows
+
+
+def pad_features(windows: torch.Tensor, width: int) -> torch.Tensor:
+    """Zero-pad the feature axis, so series with fewer states fit the widest one."""
+    return torch.nn.functional.pad(windows, (0, width - windows.size(2)))
 
 
 def _outlier_bounds(values: list[float], factor: float) -> tuple[float, float]:
