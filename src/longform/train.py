@@ -45,8 +45,6 @@ def train_longform(
     resolved_config_path = resolve_training_config_path(config_path)
     training_config = load_training_config(resolved_config_path)
     window_size, stride = int(training_config["window_size"]), int(training_config["stride"])
-    if long_config.min_readings < window_size:
-        raise ValueError(f"min_readings must be at least window_size={window_size}.")
 
     parts: list[torch.Tensor] = []
     series_stats: dict[str, dict[str, Any]] = {}

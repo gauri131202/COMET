@@ -25,7 +25,6 @@ class LongFormConfig:
     series: list[str] | None = None
     start: str | None = None
     end: str | None = None
-    min_readings: int = 200
     max_gap_seconds: float = 3600.0
     normalize_fraction: float = 0.2
     max_windows_per_series: int = 500
@@ -82,16 +81,13 @@ def load_readings(
             last[row["ts"]] = row[column]
     if not last:
         return None
-
-    if len(last) < config.min_readings:
-        return None
     ts = list(last)
     return SeriesReadings(series_id, key, ts, [iso_to_seconds(t) for t in ts], array("d", last.values()))
 
 
 def _status_readings(rows, series_id: int, key: str, config: LongFormConfig) -> SeriesReadings | None:
     last = {r["ts"]: r["status"] for r in rows if r["status"] is not None}  # last reading per time wins
-    if len(last) < config.min_readings:
+    if not last:
         return None
     categories = sorted(set(last.values()))
     index = {state: i for i, state in enumerate(categories)}
