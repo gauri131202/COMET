@@ -28,7 +28,6 @@ class LongFormConfig:
     min_readings: int = 200
     max_gap_seconds: float = 3600.0
     normalize_fraction: float = 0.2
-    outlier_factor: float = 1e6
     max_windows_per_series: int = 500
 
 
@@ -60,7 +59,7 @@ def select_series(conn, dataset_id: int, config: LongFormConfig) -> list[tuple[i
 def load_readings(
     conn, dataset_id: int, series_id: int, key: str, config: LongFormConfig, kind: str = "numeric"
 ) -> SeriesReadings | None:
-    """One series in time order: same-time duplicates keep the last reading, absurd outliers dropped."""
+    """One series in time order: same-time duplicates keep the last reading, non-finite values dropped."""
     sql = "SELECT ts, value_eu, value_dn, status FROM samples WHERE dataset_id = ? AND series_id = ?"
     params: list[Any] = [dataset_id, series_id]
     if config.start:
@@ -84,13 +83,10 @@ def load_readings(
     if not last:
         return None
 
-    stamps, values = list(last), list(last.values())
-    low, high = _outlier_bounds(values, config.outlier_factor)
-    kept = [(t, v) for t, v in zip(stamps, values) if low <= v <= high]
-    if len(kept) < config.min_readings:
+    if len(last) < config.min_readings:
         return None
-    ts = [t for t, _ in kept]
-    return SeriesReadings(series_id, key, ts, [iso_to_seconds(t) for t in ts], array("d", [v for _, v in kept]))
+    ts = list(last)
+    return SeriesReadings(series_id, key, ts, [iso_to_seconds(t) for t in ts], array("d", last.values()))
 
 
 def _status_readings(rows, series_id: int, key: str, config: LongFormConfig) -> SeriesReadings | None:
@@ -141,16 +137,5 @@ def build_windows(
 def pad_features(windows: torch.Tensor, width: int) -> torch.Tensor:
     """Zero-pad the feature axis, so series with fewer states fit the widest one."""
     return torch.nn.functional.pad(windows, (0, width - windows.size(2)))
-
-
-def _outlier_bounds(values: list[float], factor: float) -> tuple[float, float]:
-    """Wide bounds around the median: only absurd readings (1e30 on a channel near 1) fall outside."""
-    ordered = sorted(values)
-    last = len(ordered) - 1
-    median = ordered[last // 2]
-    spread = ordered[int(0.99 * last)] - ordered[int(0.01 * last)]
-    if spread <= 0:
-        spread = max(1.0, 0.001 * abs(median))
-    return median - factor * spread, median + factor * spread
 
 
