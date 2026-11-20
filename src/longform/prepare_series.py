@@ -3,11 +3,11 @@ from __future__ import annotations
 import math
 from array import array
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 import torch
 
+from src.common.timeparse import iso_to_seconds, normalize_iso
 from src.modeling.lstm_autoencoder import create_sliding_windows
 
 # Long-form input for the autoencoder: windows of consecutive readings of ONE series, read from
@@ -17,7 +17,6 @@ from src.modeling.lstm_autoencoder import create_sliding_windows
 # Window size, stride and the training settings come from the usual training config.
 
 FEATURE_COLUMNS = ["value", "time_since_previous"]
-EPOCH = datetime(1970, 1, 1)
 
 
 @dataclass(frozen=True)
@@ -66,10 +65,10 @@ def load_readings(
     params: list[Any] = [dataset_id, series_id]
     if config.start:
         sql += " AND ts >= ?"
-        params.append(_iso(config.start))
+        params.append(normalize_iso(config.start))
     if config.end:
         sql += " AND ts <= ?"
-        params.append(_iso(config.end))
+        params.append(normalize_iso(config.end))
     rows = conn.execute(sql + " ORDER BY ts, sample_id", params).fetchall()
     if kind == "categorical":
         return _status_readings(rows, series_id, key, config)
@@ -91,7 +90,7 @@ def load_readings(
     if len(kept) < config.min_readings:
         return None
     ts = [t for t, _ in kept]
-    return SeriesReadings(series_id, key, ts, [_seconds(t) for t in ts], array("d", [v for _, v in kept]))
+    return SeriesReadings(series_id, key, ts, [iso_to_seconds(t) for t in ts], array("d", [v for _, v in kept]))
 
 
 def _status_readings(rows, series_id: int, key: str, config: LongFormConfig) -> SeriesReadings | None:
@@ -102,7 +101,7 @@ def _status_readings(rows, series_id: int, key: str, config: LongFormConfig) -> 
     index = {state: i for i, state in enumerate(categories)}
     ts = list(last)
     return SeriesReadings(
-        series_id, key, ts, [_seconds(t) for t in ts], array("d", [index[s] for s in last.values()]), categories
+        series_id, key, ts, [iso_to_seconds(t) for t in ts], array("d", [index[s] for s in last.values()]), categories
     )
 
 
@@ -155,9 +154,3 @@ def _outlier_bounds(values: list[float], factor: float) -> tuple[float, float]:
     return median - factor * spread, median + factor * spread
 
 
-def _iso(text: str) -> str:
-    return datetime.fromisoformat(text).isoformat(timespec="microseconds")
-
-
-def _seconds(ts: str) -> float:
-    return (datetime.fromisoformat(ts) - EPOCH).total_seconds()

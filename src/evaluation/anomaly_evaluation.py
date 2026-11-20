@@ -17,6 +17,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 
 from src.common.paths import EVALUATION_DIR
+from src.common.timeparse import parse_naive
 from src.db import get_connection, get_dataset, get_model, init_db
 
 
@@ -533,14 +534,7 @@ def _category_sort_key(value: str) -> tuple[int, int | str]:
 
 
 def _parse_timestamp(value: str) -> datetime:
-    normalized = value.strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        parsed = datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
-    if parsed.tzinfo is not None:
-        parsed = parsed.replace(tzinfo=None)
-    return parsed
+    return parse_naive(value)
 
 
 def _parse_affected(value: str) -> list[str]:

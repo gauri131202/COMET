@@ -5,11 +5,11 @@ import logging
 import math
 import re
 import warnings
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 import yaml
 from src.common.paths import GENERATED_CONFIG_DIR, LOGS_DIR
+from src.common.timeparse import standardize
 from src.db import get_connection, get_dataset, get_feature_config, init_db, table_exists
 
 
@@ -280,23 +280,7 @@ def _standardize_timestamp(value: Any) -> str | None:
     text = _normalize_missing(value)
     if text is None:
         return None
-    formats = [
-        "%Y-%m-%d",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%m/%d/%Y",
-        "%m/%d/%Y %H:%M:%S",
-    ]
-    for date_format in formats:
-        try:
-            return datetime.strptime(text, date_format).isoformat()
-        except ValueError:
-            pass
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).isoformat()
-    except ValueError:
-        return text
+    return standardize(text)
 
 
 def _normalize_numeric_series(values: list[str | None]) -> list[float]:

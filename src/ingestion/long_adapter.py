@@ -4,13 +4,13 @@ import csv
 import json
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any, Iterator
 
 from src.common.paths import DATA_DIR, LOGS_DIR
-from src.db import get_connection, init_db, insert_dataset, update_dataset_row_count, utc_now
+from src.common.timeparse import parse_with_format, to_iso
+from src.db import create_samples_index, get_connection, init_db, insert_dataset, update_dataset_row_count, utc_now
 from src.ingestion.adapter_validation import SourceMapping
 from src.ingestion.catalog import ObservedSeries, build_catalog_rows, write_catalog
 from src.ingestion.csv_ingestion import _build_logger, _file_metadata
@@ -154,6 +154,7 @@ def ingest_long(
         ).fetchone()[0]
     status = "partial" if summary["files_failed"] else "ingested"
     update_dataset_row_count(dataset_id, int(total), status=status, db_path=db_path)
+    create_samples_index(db_path)  # after the bulk load, so inserts were not slowed by it
     logger.info("Ingested dataset_id=%s (%s): %s", dataset_id, status, summary)
     return summary
 
@@ -295,9 +296,7 @@ def _sample_rows(
         line_no = reader.line_num
         try:
             key = row[cols.series].strip()
-            ts = datetime.strptime(row[cols.time].strip(), time_format).isoformat(
-                timespec="microseconds"
-            )
+            ts = to_iso(parse_with_format(row[cols.time], time_format))
             if not key:
                 raise ValueError("empty series")
             extra: dict[str, Any] = {}

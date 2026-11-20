@@ -7,7 +7,7 @@ from typing import Any
 
 from src.common.paths import DATA_DIR
 from src.cleaning.prepare_dataset import prepare_dataset
-from src.db import create_samples_index, get_connection, init_db
+from src.db import get_connection, init_db
 from src.ingestion.adapter_validation import load_mapping
 from src.ingestion.csv_ingestion import ingest_csvs
 from src.ingestion.long_adapter import ingest_long
@@ -28,7 +28,7 @@ def run_pipeline(
     """CSV files to a trained autoencoder. The mapping YAML's `layout` picks the path.
 
     wide: ingest, profile, prepare, train (the existing steps, unchanged).
-    long: load into samples, index, train on per-series windows.
+    long: load into samples (ingest_long also builds the samples index), train on per-series windows.
     """
     mapping = load_mapping(mapping_path)
     init_db(db_path)
@@ -46,7 +46,6 @@ def run_pipeline(
         dataset_id = ingest_long(
             mapping, data_dir=data_dir, db_path=db_path, dataset_id=_existing_long_dataset(mapping.name, db_path)
         )["dataset_id"]
-        create_samples_index(db_path)
         result = train_longform(dataset_id, train_config, long_config=long_config, db_path=db_path)
     return {"layout": mapping.layout, **result}
 

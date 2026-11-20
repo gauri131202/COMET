@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,7 @@ except ModuleNotFoundError:  # pragma: no cover - exercised only when PyYAML is 
     yaml = None
 
 from src.common.paths import GENERATED_CONFIG_DIR
+from src.common.timeparse import is_timestamp
 from src.db import get_connection, get_dataset, init_db, insert_feature_config, table_exists, utc_now
 
 
@@ -338,28 +338,7 @@ def _timestamp_ratio(values: list[str]) -> float:
 
 def _is_timestamp_value(value: str) -> bool:
     """Return whether a single string can be parsed as a supported timestamp format."""
-    candidate = value.strip()
-    if not candidate:
-        return False
-    formats = [
-        "%Y-%m-%d",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%m/%d/%Y",
-        "%m/%d/%Y %H:%M:%S",
-    ]
-    for date_format in formats:
-        try:
-            datetime.strptime(candidate, date_format)
-            return True
-        except ValueError:
-            pass
-    try:
-        datetime.fromisoformat(candidate.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return True
+    return is_timestamp(value)
 
 
 def _normalize_value(value: Any) -> str | None:
