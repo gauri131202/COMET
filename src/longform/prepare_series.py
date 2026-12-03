@@ -28,6 +28,7 @@ class LongFormConfig:
     max_gap_seconds: float = 3600.0
     normalize_fraction: float = 0.2
     max_windows_per_series: int = 500
+    max_abs_value: float = 1e9  # readings with a larger magnitude are treated as corrupt and dropped
 
 
 @dataclass
@@ -58,7 +59,8 @@ def select_series(conn, dataset_id: int, config: LongFormConfig) -> list[tuple[i
 def load_readings(
     conn, dataset_id: int, series_id: int, key: str, config: LongFormConfig, kind: str = "numeric"
 ) -> SeriesReadings | None:
-    """One series in time order: same-time duplicates keep the last reading, non-finite values dropped."""
+    """One series in time order: same-time duplicates keep the last reading, non-finite and corrupt
+    (|value| > config.max_abs_value) values dropped."""
     sql = "SELECT ts, value_eu, value_dn, status FROM samples WHERE dataset_id = ? AND series_id = ?"
     params: list[Any] = [dataset_id, series_id]
     if config.start:
@@ -77,7 +79,7 @@ def load_readings(
     column = "value_eu" if use_eu else "value_dn"
     last: dict[str, float] = {}
     for row in rows:
-        if row[column] is not None and math.isfinite(row[column]):
+        if row[column] is not None and math.isfinite(row[column]) and abs(row[column]) <= config.max_abs_value:
             last[row["ts"]] = row[column]
     if not last:
         return None
